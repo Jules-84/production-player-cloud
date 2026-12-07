@@ -45,6 +45,12 @@ app.get("/remote/:sessionId", (_req, res) => {
   res.sendFile(file);
 });
 
+app.get("/school-remote/:sessionId", (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.sendFile(path.join(__dirname, "public", "school-remote.html"));
+});
+
 function cleanSessionId(value) {
   return String(value || "")
     .toUpperCase()
@@ -86,6 +92,7 @@ server.on("upgrade", (request, socket, head) => {
     const url = new URL(request.url, "http://localhost");
     const role = url.searchParams.get("role");
     const sessionId = cleanSessionId(url.searchParams.get("session"));
+    const school = url.searchParams.get("edition") === "school";
     const secret = url.searchParams.get("secret") || "";
 
     if (!sessionId || !["desktop", "remote"].includes(role)) {
@@ -101,7 +108,7 @@ server.on("upgrade", (request, socket, head) => {
     }
 
     wss.handleUpgrade(request, socket, head, ws => {
-      wss.emit("connection", ws, { role, sessionId });
+      wss.emit("connection", ws, { role, sessionId, school });
     });
   } catch {
     socket.destroy();
@@ -109,8 +116,8 @@ server.on("upgrade", (request, socket, head) => {
 });
 
 wss.on("connection", (ws, context) => {
-  const { role, sessionId } = context;
-  const session = getSession(sessionId);
+  const { role, sessionId, school } = context;
+  const session = getSession(school ? "school:" + sessionId : sessionId);
 
   if (role === "desktop") {
     if (session.desktop && session.desktop !== ws) {
@@ -134,6 +141,16 @@ wss.on("connection", (ws, context) => {
             nextCue: String(message.state.nextCue || "No next cue"),
             isPlaying: Boolean(message.state.isPlaying)
           };
+          if (school) {
+            const s = message.state;
+            const num = v => Number.isFinite(v) ? Math.max(0, v) : 0;
+            Object.assign(session.state, {
+              notes: String(s.notes || "").slice(0, 20000),
+              elapsedSeconds: num(s.elapsedSeconds), durationSeconds: num(s.durationSeconds),
+              progress: Math.min(1, num(s.progress)), cueIndex: Math.floor(num(s.cueIndex)),
+              runningOrder: Array.isArray(s.runningOrder) ? s.runningOrder.slice(0, 2000).map(row => ({name: String(row?.name || "").slice(0, 500), played: Boolean(row?.played)})) : []
+            });
+          }
           session.updatedAt = Date.now();
           broadcastRemotes(session, { type: "state", state: session.state });
         }
@@ -160,7 +177,7 @@ wss.on("connection", (ws, context) => {
       const message = JSON.parse(String(raw));
       if (
         message.type === "action" &&
-        ["play", "pause", "next", "stop"].includes(message.action)
+        (school ? ["play", "pause", "previous", "next", "stop"] : ["play", "pause", "next", "stop"]).includes(message.action)
       ) {
         send(session.desktop, {
           type: "action",
